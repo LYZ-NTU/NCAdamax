@@ -1,0 +1,561 @@
+import numpy as np
+import time
+from scipy.special import gamma
+import matplotlib.pyplot as plt
+from matplotlib import rcParams
+
+
+plt.rcParams['axes.linewidth'] = 1
+plt.rcParams['figure.dpi'] = 500
+font = {'family': 'serif', 'serif': 'Times New Roman', 'weight': 'normal', 'size': 12}
+plt.rc('font', **font)
+config = {"font.size": 12, "mathtext.fontset": 'stix'}
+rcParams.update(config)
+import warnings
+warnings.filterwarnings('ignore')
+
+
+# f(x, y) = (x + 2y - 7)^2 + (2x + y - 5)^2
+# 全局最优点: (1, 3), 最优值: 0
+
+def Booth(X):
+    X = np.array(X)
+    x = X[0]
+    y = X[1]
+    return (x + 2 * y - 7) ** 2 + (2 * x + y - 5) ** 2
+
+def booth_func(x, y): 
+    return Booth(np.array([x, y]))
+
+def dbooth_func(x, y):
+    # 数值梯度（保持和原算法兼容）
+    h = 1e-6
+    grad_x = (booth_func(x + h, y) - booth_func(x - h, y)) / (2 * h)
+    grad_y = (booth_func(x, y + h) - booth_func(x, y - h)) / (2 * h)
+    return grad_x, grad_y
+
+
+ordered = 0.8
+k = 5
+
+def caputo_coeff(alpha, j):
+    return ((-1) ** j) * gamma(alpha + 1) / (gamma(j + 1) * gamma(alpha - j + 1))
+
+coef_caputo = [caputo_coeff(ordered, j) for j in range(k)]
+
+def ncasual_caputo(x, y, f, coef, window_size):
+    grad_x = 0.0
+    grad_y = 0.0
+    for j in range(1, window_size):
+        grad_x += coef[j] * (f(x - j, y) - f(x + j, y))
+        grad_y += coef[j] * (f(x, y - j) - f(x, y + j))
+    return grad_x, grad_y
+
+def NFCaputoAdamax(f, x0, y0, learning_rate, num_iters, beta1=0.9, beta2=0.999, epsilon=1e-8):
+    time1 = time.time()
+    x = x0
+    y = y0
+
+    m_x = 0.0
+    m_y = 0.0
+    u_x = 0.0
+    u_y = 0.0
+
+    path = [(x0, y0)]
+    loss_history = [f(x0, y0)]
+    a_flag = None
+    converge_step = num_iters
+
+    for i in range(1, num_iters + 1):
+        grad_x, grad_y = ncasual_caputo(x, y, f, coef_caputo, k)
+
+        m_x = beta1 * m_x + (1 - beta1) * grad_x
+        m_y = beta1 * m_y + (1 - beta1) * grad_y
+
+        u_x = np.maximum(beta2 * u_x, np.abs(grad_x))
+        u_y = np.maximum(beta2 * u_y, np.abs(grad_y))
+
+        m_hat_x = m_x / (1 - beta1 ** i)
+        m_hat_y = m_y / (1 - beta1 ** i)
+
+        x -= learning_rate * m_hat_x / (u_x + epsilon)
+        y -= learning_rate * m_hat_y / (u_y + epsilon)
+
+        path.append((x, y))
+        current_loss = f(x, y)
+        loss_history.append(current_loss)
+
+        if i == 4:
+            print('NFCaputoAdamax 5 step loss')
+            print(np.sqrt(0.5 * (current_loss - 0) ** 2))
+        if i == 19:
+            print('NFCaputoAdamax 20 step loss')
+            print(np.sqrt(0.5 * (current_loss - 0) ** 2))
+        if i == num_iters - 1:
+            print('NFCaputoAdamax final loss')
+            print(np.sqrt(0.5 * (current_loss - 0) ** 2))
+
+        if a_flag is None and i > 10 and abs(current_loss - f(path[-2][0], path[-2][1])) < 1e-5:
+            a_flag = 0
+            converge_step = i
+            print('NFCaputoAdamax 收敛于第', converge_step, '步')
+
+    final_loss = f(path[-1][0], path[-1][1])
+    print(f'NFCaputoAdamax 收敛误差: {abs(final_loss - 0)}')
+    print('NFCaputoAdamax 运行时间:', time.time() - time1, '秒')
+    return (x, y), path, loss_history
+
+def adam(f, df, x0, y0, learning_rate, num_iters, beta1=0.9, beta2=0.999, epsilon=1e-8):
+    time1 = time.time()
+    x = x0
+    y = y0
+    m_x = m_y = v_x = v_y = 0
+    ada = [(x0, y0)]
+    a = None
+    for i in range(1, num_iters + 1):
+        grad_x, grad_y = df(x, y)
+        m_x = beta1 * m_x + (1 - beta1) * grad_x
+        m_y = beta1 * m_y + (1 - beta1) * grad_y
+        v_x = beta2 * v_x + (1 - beta2) * grad_x ** 2
+        v_y = beta2 * v_y + (1 - beta2) * grad_y ** 2
+        m_hat_x = m_x / (1 - beta1 ** i)
+        m_hat_y = m_y / (1 - beta1 ** i)
+        v_hat_x = v_x / (1 - beta2 ** i)
+        v_hat_y = v_y / (1 - beta2 ** i)
+        x -= learning_rate * m_hat_x / (np.sqrt(v_hat_x) + epsilon)
+        y -= learning_rate * m_hat_y / (np.sqrt(v_hat_y) + epsilon)
+        ada.append((x, y))
+        b = f(x, y)
+        if i == 19:
+            print('Adam 20 step loss:', b)
+        if i == 49:
+            print('Adam 50 step loss:', b)
+        if i == num_iters - 1:
+            print('Adam final loss:', b)
+        if a is None and i > 10 and abs(f(x, y) - f(ada[-2][0], ada[-2][1])) < 1e-5:
+            a = 0
+            print('Adam 收敛于第', i, '步')
+    print(f'Adam 收敛误差:{abs(f(ada[-1][0], ada[-1][1]) - 0)}')
+    t = time.time() - time1
+    print('Adam 运行时间:', t, '秒')
+    return (x, y), ada
+
+def nadam(f, df, x0, y0, learning_rate, num_iters, beta1=0.9, beta2=0.999, epsilon=1e-8):
+    time1 = time.time()
+    x = x0
+    y = y0
+    m_x = m_y = v_x = v_y = 0
+    path = [(x0, y0)]
+    a = None
+    for i in range(1, num_iters + 1):
+        grad_x, grad_y = df(x, y)
+        m_x = beta1 * m_x + (1 - beta1) * grad_x
+        m_y = beta1 * m_y + (1 - beta1) * grad_y
+        v_x = beta2 * v_x + (1 - beta2) * grad_x ** 2
+        v_y = beta2 * v_y + (1 - beta2) * grad_y ** 2
+        m_hat_x = m_x / (1 - beta1 ** i)
+        m_hat_y = m_y / (1 - beta1 ** i)
+        v_hat_x = v_x / (1 - beta2 ** i)
+        v_hat_y = v_y / (1 - beta2 ** i)
+        x -= learning_rate * (beta1 * m_hat_x + (1 - beta1) * grad_x / (1 - beta1 ** i)) / (np.sqrt(v_hat_x) + epsilon)
+        y -= learning_rate * (beta1 * m_hat_y + (1 - beta1) * grad_y / (1 - beta1 ** i)) / (np.sqrt(v_hat_y) + epsilon)
+        path.append((x, y))
+        b = f(x, y)
+        if i == 19:
+            print('Nadam 20 step loss:', b)
+        if i == 49:
+            print('Nadam 50 step loss:', b)
+        if i == num_iters - 1:
+            print('Nadam final loss:', b)
+        if a is None and i > 10 and abs(f(x, y) - f(path[-2][0], path[-2][1])) < 1e-5:
+            a = 0
+            print('Nadam 收敛于第', i, '步')
+    print(f'Nadam 收敛误差:{abs(f(path[-1][0], path[-1][1]) - 0)}')
+    t = time.time() - time1
+    print('Nadam 运行时间:', t, '秒')
+    return (x, y), path
+
+def amsgrad(f, df, x0, y0, learning_rate, num_iters, beta1=0.9, beta2=0.999, epsilon=1e-8):
+    time1 = time.time()
+    x = x0
+    y = y0
+    m_x = m_y = v_x = v_y = v_hat_x_max = v_hat_y_max = 0
+    path = [(x0, y0)]
+    a = None
+    for i in range(1, num_iters + 1):
+        grad_x, grad_y = df(x, y)
+        m_x = beta1 * m_x + (1 - beta1) * grad_x
+        m_y = beta1 * m_y + (1 - beta1) * grad_y
+        v_x = beta2 * v_x + (1 - beta2) * grad_x ** 2
+        v_y = beta2 * v_y + (1 - beta2) * grad_y ** 2
+        m_hat_x = m_x / (1 - beta1 ** i)
+        m_hat_y = m_y / (1 - beta1 ** i)
+        v_hat_x = v_x / (1 - beta2 ** i)
+        v_hat_y = v_y / (1 - beta2 ** i)
+        v_hat_x_max = max(v_hat_x_max, v_hat_x)
+        v_hat_y_max = max(v_hat_y_max, v_hat_y)
+        x -= learning_rate * m_hat_x / (np.sqrt(v_hat_x_max) + epsilon)
+        y -= learning_rate * m_hat_y / (np.sqrt(v_hat_y_max) + epsilon)
+        path.append((x, y))
+        b = f(x, y)
+        if i == 19:
+            print('Amsgrad 20 step loss:', b)
+        if i == 49:
+            print('Amsgrad 50 step loss:', b)
+        if i == num_iters - 1:
+            print('Amsgrad final loss:', b)
+        if a is None and i > 10 and abs(f(x, y) - f(path[-2][0], path[-2][1])) < 1e-5:
+            a = 0
+            print('Amsgrad 收敛于第', i, '步')
+    print(f'Amsgrad 收敛误差:{abs(f(path[-1][0], path[-1][1]) - 0)}')
+    t = time.time() - time1
+    print('Amsgrad 运行时间:', t, '秒')
+    return (x, y), path
+
+def adamax_original(f, df, x0, y0, learning_rate, num_iters, beta1=0.9, beta2=0.999, epsilon=1e-8):
+    time1 = time.time()
+    x = x0
+    y = y0
+    m_x = m_y = u_x = u_y = 0
+    path = [(x0, y0)]
+    a = None
+    for i in range(1, num_iters + 1):
+        grad_x, grad_y = df(x, y)
+        m_x = beta1 * m_x + (1 - beta1) * grad_x
+        m_y = beta1 * m_y + (1 - beta1) * grad_y
+        u_x = max(beta2 * u_x, np.abs(grad_x))
+        u_y = max(beta2 * u_y, np.abs(grad_y))
+        m_hat_x = m_x / (1 - beta1 ** i)
+        m_hat_y = m_y / (1 - beta1 ** i)
+        x -= learning_rate * m_hat_x / (u_x + epsilon)
+        y -= learning_rate * m_hat_y / (u_y + epsilon)
+        path.append((x, y))
+        b = f(x, y)
+        if i == 19:
+            print('AdaMax 20 step loss:', b)
+        if i == 49:
+            print('AdaMax 50 step loss:', b)
+        if i == num_iters - 1:
+            print('AdaMax final loss:', b)
+        if a is None and i > 10 and abs(f(x, y) - f(path[-2][0], path[-2][1])) < 1e-5:
+            a = 0
+            print('AdaMax 收敛于第', i, '步')
+    print(f'AdaMax 收敛误差:{abs(f(path[-1][0], path[-1][1]) - 0)}')
+    t = time.time() - time1
+    print('AdaMax 运行时间:', t, '秒')
+    return (x, y), path
+
+def adadelta(f, df, x0, y0, learning_rate, num_iters, rho=0.95, eps=1e-8):
+    time1 = time.time()
+    x = x0
+    y = y0
+    Egx, Egy = 0, 0
+    Edx, Edy = 0, 0
+    path = [(x0, y0)]
+    c = 0
+    for i in range(num_iters):
+        c += 1
+        grad_x, grad_y = df(x, y)
+        Egx = rho * Egx + (1 - rho) * grad_x ** 2
+        Egy = rho * Egy + (1 - rho) * grad_y ** 2
+
+        delta_x = -np.sqrt(Edx + eps) / np.sqrt(Egx + eps) * grad_x
+        delta_y = -np.sqrt(Edy + eps) / np.sqrt(Egy + eps) * grad_y
+
+        x += delta_x
+        y += delta_y
+
+        Edx = rho * Edx + (1 - rho) * delta_x ** 2
+        Edy = rho * Edy + (1 - rho) * delta_y ** 2
+
+        path.append((x, y))
+        loss = f(x, y)
+        if c == 20:
+            print('Adadelta 20 step loss')
+            print(loss)
+        if c == 50:
+            print('Adadelta 50 step loss')
+            print(loss)
+        if c == num_iters:
+            print('Adadelta final loss')
+            print(loss)
+        if c > 10 and abs(f(x, y) - f(path[-2][0], path[-2][1])) < 1e-5:
+            print('Adadelta收敛于第', c, '步')
+            break
+    print(f'Adadelta收敛误差:{abs(f(path[-1][0], path[-1][1]) - 0)}')
+    print(f'Time of Adadelta: {time.time() - time1} s')
+    return (x, y), path
+
+def radam(f, df, x0, y0, learning_rate, num_iters, beta1=0.9, beta2=0.999, eps=1e-8):
+    time1 = time.time()
+    x, y = x0, y0
+    m_x, m_y = 0, 0
+    v_x, v_y = 0, 0
+    path = [(x0, y0)]
+    converged = False
+    rho_inf = 2 / (1 - beta2) - 1
+
+    for t in range(1, num_iters + 1):
+        grad_x, grad_y = df(x, y)
+        m_x = beta1 * m_x + (1 - beta1) * grad_x
+        m_y = beta1 * m_y + (1 - beta1) * grad_y
+        v_x = beta2 * v_x + (1 - beta2) * grad_x ** 2
+        v_y = beta2 * v_y + (1 - beta2) * grad_y ** 2
+
+        rho_t = rho_inf - 2 * t * (beta2 ** t) / (1 - beta2 ** t)
+
+        if rho_t > 4:
+            r_t = np.sqrt(((rho_t - 4) * (rho_t - 2) * rho_inf) /
+                          ((rho_inf - 4) * (rho_inf - 2) * rho_t))
+
+            m_x_hat = m_x / (1 - beta1 ** t)
+            m_y_hat = m_y / (1 - beta1 ** t)
+            v_x_hat = np.sqrt(v_x / (1 - beta2 ** t)) + eps
+            v_y_hat = np.sqrt(v_y / (1 - beta2 ** t)) + eps
+
+            x -= learning_rate * r_t * m_x_hat / v_x_hat
+            y -= learning_rate * r_t * m_y_hat / v_y_hat
+        else:
+            x -= learning_rate * m_x
+            y -= learning_rate * m_y
+
+        path.append((x, y))
+        if t == 20:
+            print('RAdam 20 step loss:', f(x, y))
+        if t == 50:
+            print('RAdam 50 step loss:', f(x, y))
+        if t == num_iters:
+            print('RAdam final loss:', f(x, y))
+        if not converged and t > 10 and abs(f(path[-1][0], path[-1][1]) - f(path[-2][0], path[-2][1])) < 1e-5:
+            print(f'RAdam收敛于第{t}步')
+            converged = True
+
+    print(f'RAdam收敛误差:{abs(f(path[-1][0], path[-1][1]) - 0)}')
+    print(f'Time of RAdam: {time.time() - time1} s')
+    return (x, y), path
+
+def adagrad(f, df, x0, y0, learning_rate, num_iters, epsilon=1e-8):
+    print("\nRunning Adagrad algorithm...")
+    start_time = time.time()
+    x, y = x0, y0
+    G_x = G_y = 0
+    path = [(x0, y0)]
+    converged_step = None
+    for i in range(1, num_iters + 1):
+        grad_x, grad_y = df(x, y)
+        G_x += grad_x ** 2
+        G_y += grad_y ** 2
+        x -= learning_rate * grad_x / (np.sqrt(G_x) + epsilon)
+        y -= learning_rate * grad_y / (np.sqrt(G_y) + epsilon)
+        path.append((x, y))
+        loss = f(x, y)
+        if i == 20:
+            print("Adagrad 20 step loss:", loss)
+        if i == 50:
+            print("Adagrad 50 step loss:", loss)
+        if converged_step is None and i > 10 and abs(loss - f(path[-2][0], path[-2][1])) < 1e-5:
+            converged_step = i
+            print("Adagrad收敛于第", converged_step, "步")
+    final_loss = f(x, y)
+    print("Adagrad final loss:", final_loss)
+    print("Adagrad收敛误差:", abs(final_loss))
+    print("Adagrad运行时间:", time.time() - start_time, "秒")
+    return (x, y), path
+
+def adamw(f, df, x0, y0, learning_rate, num_iters, weight_decay=0.01, beta1=0.9, beta2=0.999, epsilon=1e-8):
+    time1 = time.time()
+    x = x0
+    y = y0
+    m_x = m_y = v_x = v_y = 0
+    path = [(x0, y0)]
+    a = None
+    for i in range(1, num_iters + 1):
+        grad_x, grad_y = df(x, y)
+
+        x = x * (1 - learning_rate * weight_decay)
+        y = y * (1 - learning_rate * weight_decay)
+
+        m_x = beta1 * m_x + (1 - beta1) * grad_x
+        m_y = beta1 * m_y + (1 - beta1) * grad_y
+        v_x = beta2 * v_x + (1 - beta2) * grad_x ** 2
+        v_y = beta2 * v_y + (1 - beta2) * grad_y ** 2
+
+        m_hat_x = m_x / (1 - beta1 ** i)
+        m_hat_y = m_y / (1 - beta1 ** i)
+        v_hat_x = v_x / (1 - beta2 ** i)
+        v_hat_y = v_y / (1 - beta2 ** i)
+
+        x -= learning_rate * m_hat_x / (np.sqrt(v_hat_x) + epsilon)
+        y -= learning_rate * m_hat_y / (np.sqrt(v_hat_y) + epsilon)
+
+        path.append((x, y))
+        b = f(x, y)
+        if i == 19:
+            print('AdamW 20 step loss:', b)
+        if i == 49:
+            print('AdamW 50 step loss:', b)
+        if i == num_iters - 1:
+            print('AdamW final loss:', b)
+        if a is None and i > 10 and abs(f(x, y) - f(path[-2][0], path[-2][1])) < 1e-5:
+            a = 0
+            print('AdamW 收敛于第', i, '步')
+    print(f'AdamW 收敛误差:{abs(f(path[-1][0], path[-1][1]) - 0)}')
+    t = time.time() - time1
+    print('AdamW 运行时间:', t, '秒')
+    return (x, y), path
+
+x0 = 2.5
+y0 = -2.5
+learning_rate = 0.002
+num_iters = 10000
+
+def create_booth_grid(xmin=-4, xmax=6, ymin=-4, ymax=8, points=400):
+    x = np.linspace(xmin, xmax, points)
+    y = np.linspace(ymin, ymax, points)
+    X, Y = np.meshgrid(x, y)
+    Z = (X + 2 * Y - 7) ** 2 + (2 * X + Y - 5) ** 2
+    return X, Y, Z
+
+def plot_single_contour(ax, X, Y, Z, path, title, color):
+    zmin = max(np.min(Z[Z > 0]), 1e-6)
+    zmax = np.max(Z)
+    contour_levels = np.linspace(zmin, zmax * 0.6, 18)
+    ax.contour(X, Y, Z, levels=contour_levels, cmap='viridis', linewidths=0.8)
+
+    px = [p[0] for p in path]
+    py = [p[1] for p in path]
+
+    ax.plot(px, py, color=color, linewidth=1.8)
+    ax.scatter(px[0], py[0], color='black', s=30, zorder=5)
+    ax.scatter(1, 3, color='red', s=35, marker='*', zorder=6)
+    ax.set_title(title, fontsize=12)
+    ax.set_xlabel('x')
+    ax.set_ylabel('y')
+    ax.grid(alpha=0.2)
+
+def plot_3x3_contours(paths, labels, colors):
+    X, Y, Z = create_booth_grid()
+    fig, axes = plt.subplots(3, 3, figsize=(15, 15), dpi=400)
+    axes = axes.flatten()
+
+    for ax, path, label, color in zip(axes, paths, labels, colors):
+        plot_single_contour(ax, X, Y, Z, path, label, color)
+
+    handles = [
+        plt.Line2D([0], [0], marker='o', color='w', markerfacecolor='black', markersize=7, label='Start'),
+        plt.Line2D([0], [0], marker='*', color='w', markerfacecolor='red', markersize=10, label='Global optimum'),
+    ]
+    fig.legend(handles=handles, loc='upper center', ncol=2, fontsize=12, frameon=True)
+    plt.tight_layout(rect=[0, 0, 1, 0.97])
+    plt.savefig('11comparison_contour_3x3_booth.png', bbox_inches='tight', dpi=450)
+
+def plot_all_paths_contour(paths, labels, colors, linestyles):
+    X, Y, Z = create_booth_grid()
+    plt.figure(figsize=(10, 8), dpi=450)
+
+    zmin = max(np.min(Z[Z > 0]), 1e-6)
+    zmax = np.max(Z)
+    contour_levels = np.linspace(zmin, zmax * 0.6, 20)
+    plt.contour(X, Y, Z, levels=contour_levels, cmap='viridis', linewidths=0.9)
+
+    for path, label, color, linestyle in zip(paths, labels, colors, linestyles):
+        px = [p[0] for p in path]
+        py = [p[1] for p in path]
+        plt.plot(px, py, label=label, color=color, linestyle=linestyle, linewidth=2)
+
+    plt.scatter(x0, y0, color='black', s=90, zorder=10, label='Starting Point')
+    plt.scatter(1, 3, color='red', marker='*', s=140, zorder=11, label='Global Optimum')
+
+    plt.xlabel('x', fontsize=22)
+    plt.ylabel('y', fontsize=22)
+    plt.xticks(fontsize=18)
+    plt.yticks(fontsize=18)
+    plt.legend(loc='upper right', fontsize=12)
+    plt.grid(alpha=0.2)
+    plt.savefig('11comparison_contour_all_booth.png', bbox_inches='tight', dpi=450)
+
+if __name__ == '__main__':
+    print("\n===== 运行 NFCaputoAdamax =====")
+    best_point_nfc, path_nfc, loss_history_nfc = NFCaputoAdamax(booth_func, x0, y0, learning_rate, num_iters)
+
+    print("\n===== 运行 Adam =====")
+    result_adam, path_adam = adam(booth_func, dbooth_func, x0, y0, learning_rate, num_iters)
+
+    print("\n===== 运行 Adamax =====")
+    result_adamax, path_adamax = adamax_original(booth_func, dbooth_func, x0, y0, learning_rate, num_iters)
+
+    print("\n===== 运行 Nadam =====")
+    result_nadam, path_nadam = nadam(booth_func, dbooth_func, x0, y0, learning_rate, num_iters)
+
+    print("\n===== 运行 Amsgrad =====")
+    result_amsgrad, path_amsgrad = amsgrad(booth_func, dbooth_func, x0, y0, learning_rate, num_iters)
+
+    print("\n===== 运行 Adadelta =====")
+    result_adadelta, path_adadelta = adadelta(booth_func, dbooth_func, x0, y0, learning_rate, num_iters)
+
+    print("\n===== 运行 RAdam =====")
+    result_radam, path_radam = radam(booth_func, dbooth_func, x0, y0, learning_rate, num_iters)
+
+    print("\n===== 运行 Adagrad =====")
+    result_adagrad, path_adagrad = adagrad(booth_func, dbooth_func, x0, y0, learning_rate, num_iters)
+
+    print("\n===== 运行 AdamW =====")
+    result_adamw, path_adamw = adamw(booth_func, dbooth_func, x0, y0, learning_rate, num_iters)
+
+    paths = [path_adamax, path_nadam, path_amsgrad, path_adam, path_adadelta, path_radam, path_adagrad, path_adamw, path_nfc]
+    labels = ['Adamax', 'Nadam', 'Amsgrad', 'Adam', 'Adadelta', 'RAdam', 'Adagrad', 'AdamW', 'NFCaputoAdamax']
+    linestyles = ['-.', '--', '-.', '--', ':', (0, (5, 10)), (0, (3, 5, 1, 5)), (0, (1, 1)), '-']
+    colors = ['#1f77b4', 'm', 'g', 'k', 'c', 'orange', 'brown', 'purple', 'r']
+
+    # X维度迭代曲线
+    plt.figure(figsize=(8, 6), dpi=500)
+    for path, label, linestyle, color in zip(paths, labels, linestyles, colors):
+        plt.plot([p[0] for p in path], label=label, linestyle=linestyle, color=color)
+    plt.scatter(0, x0, color="black", s=100, zorder=10, label='Starting Point')
+    plt.axhline(y=1, color='#ff7f0e', linestyle='--', label='Optimal x=1')
+    plt.ylabel('x', fontsize=26)
+    plt.xlabel('step', fontsize=26)
+    plt.xticks(fontsize=24)
+    plt.yticks(fontsize=24)
+    plt.legend(loc='lower right', fontsize=16)
+    plt.savefig('11comparison_x_booth.png', bbox_inches='tight', dpi=450)
+
+    # Y维度迭代曲线
+    plt.figure(figsize=(8, 6), dpi=500)
+    for path, label, linestyle, color in zip(paths, labels, linestyles, colors):
+        plt.plot([p[1] for p in path], label=label, linestyle=linestyle, color=color)
+    plt.scatter(0, y0, color="black", s=100, zorder=10, label='Starting Point')
+    plt.axhline(y=3, color='#ff7f0e', linestyle='--', label='Optimal y=3')
+    plt.ylabel('y', fontsize=26)
+    plt.xlabel('step', fontsize=26)
+    plt.xticks(fontsize=24)
+    plt.yticks(fontsize=24)
+    plt.legend(loc='lower right', fontsize=16)
+    plt.savefig('11comparison_y_booth.png', bbox_inches='tight', dpi=450)
+
+    adam_loss = [booth_func(p[0], p[1]) for p in path_adam]
+    adamax_loss = [booth_func(p[0], p[1]) for p in path_adamax]
+    nadam_loss = [booth_func(p[0], p[1]) for p in path_nadam]
+    amsgrad_loss = [booth_func(p[0], p[1]) for p in path_amsgrad]
+    adadelta_loss = [booth_func(p[0], p[1]) for p in path_adadelta]
+    radam_loss = [booth_func(p[0], p[1]) for p in path_radam]
+    adagrad_loss = [booth_func(p[0], p[1]) for p in path_adagrad]
+    adamw_loss = [booth_func(p[0], p[1]) for p in path_adamw]
+    nfc_loss = [booth_func(p[0], p[1]) for p in path_nfc]
+
+    plt.figure(figsize=(12, 8))
+    plt.plot(adamax_loss, label='Adamax Loss', linestyle='-.', color='#1f77b4')
+    plt.plot(nadam_loss, label='Nadam Loss', linestyle='--', color='m')
+    plt.plot(amsgrad_loss, label='Amsgrad Loss', linestyle='-.', color='g')
+    plt.plot(adam_loss, label='Adam Loss', linestyle='--', color='k')
+    plt.plot(adadelta_loss, label='Adadelta Loss', linestyle=':', color='c')
+    plt.plot(radam_loss, label='RAdam Loss', linestyle=(0, (5, 10)), color='orange')
+    plt.plot(adagrad_loss, label='Adagrad Loss', linestyle=(0, (3, 5, 1, 5)), color='brown')
+    plt.plot(adamw_loss, label='AdamW Loss', linestyle=(0, (1, 1)), color='purple')
+    plt.plot(nfc_loss, label='NFCaputoAdamax Loss', linestyle='-', color='r')
+    plt.ylabel('Loss Value', fontsize=26)
+    plt.xlabel('step', fontsize=26)
+    plt.xticks(fontsize=24)
+    plt.yticks(fontsize=24)
+    plt.legend(loc='upper right', fontsize=16)
+
